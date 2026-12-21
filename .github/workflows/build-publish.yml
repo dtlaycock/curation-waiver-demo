@@ -1,0 +1,50 @@
+name: Build and publish to Artifactory
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  # Repository variables (Settings > Secrets and variables > Actions > Variables)
+  JF_URL: ${{ vars.JF_URL }}                       # e.g. https://acme.jfrog.io
+  NPM_REMOTE_REPO: ${{ vars.NPM_REMOTE_REPO }}     # curated npm remote repo (resolution)
+  NPM_LOCAL_REPO: ${{ vars.NPM_LOCAL_REPO }}       # npm local repo (publish)
+  # Repository secret
+  JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up JFrog CLI
+        uses: jfrog/setup-jfrog-cli@v4
+        # Picks up JF_URL and JF_ACCESS_TOKEN from the environment.
+
+      - name: Configure npm resolution and deployment
+        run: |
+          jf npm-config \
+            --repo-resolve="$NPM_REMOTE_REPO" \
+            --repo-deploy="$NPM_LOCAL_REPO" \
+            --server-id-resolve=setup-jfrog-cli-server \
+            --server-id-deploy=setup-jfrog-cli-server
+
+      - name: Curation audit and automatic waiver requests
+        run: ./scripts/request-waivers.sh
+
+      - name: Install dependencies
+        run: jf npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Publish to Artifactory
+        run: |
+          jf npm publish --build-name="${{ github.workflow }}" --build-number="${{ github.run_number }}"
+          jf rt build-publish "${{ github.workflow }}" "${{ github.run_number }}"

@@ -1,0 +1,16 @@
+{
+  "name": "curation-waiver-demo",
+  "version": "1.0.0",
+  "description": "Demo: automatic JFrog Curation waiver requests in a GitHub Actions build",
+  "main": "dist/index.js",
+  "files": ["dist"],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node -e \"require('./src/index.js').greet('x')\""
+  },
+  "license": "MIT",
+  "dependencies": {
+    "lodash": "4.17.21",
+    "express": "4.18.2"
+  }
+}
