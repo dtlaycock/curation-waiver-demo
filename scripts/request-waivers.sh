@@ -13,12 +13,15 @@ BASE="${JF_URL%/}"
 REASON="Automated waiver request from GitHub Actions: ${GITHUB_REPOSITORY:-local} run ${GITHUB_RUN_ID:-n/a}"
 
 blocked_list() {
-  # stdout = JSON; stderr (logs) discarded. Non-zero exit when packages are blocked, so ignore it.
-  # CI=true and stdin from /dev/null keep jf ca non-interactive (no waiver prompt).
-  CI=true jf ca --format=json </dev/null 2>/dev/null \
-    | jq -c '[.. | objects | select(has("blocked_package_name"))
-              | {name: .blocked_package_name, version: .blocked_package_version}] | unique' \
-    2>/dev/null || echo '[]'
+  # Raw jf ca output is logged (stdout JSON + stderr) so it is visible in the Actions log.
+  CI=true jf ca --format=json </dev/null >/tmp/ca_out.json 2>/tmp/ca_err.txt
+  echo "::group::jf ca raw output (exit code $?)" >&2
+  echo "--- stdout ---" >&2; cat /tmp/ca_out.json >&2
+  echo "--- stderr ---" >&2; cat /tmp/ca_err.txt >&2
+  echo "::endgroup::" >&2
+  jq -c '[.. | objects | select(has("blocked_package_name"))
+          | {name: .blocked_package_name, version: .blocked_package_version}] | unique' \
+    /tmp/ca_out.json 2>/dev/null || echo '[]'
 }
 
 for round in $(seq 1 "$MAX_ROUNDS"); do
