@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Audits dependencies with `jf curation-audit` (jf ca). If packages are blocked,
-# requests a Curation waiver for each, then re-audits until nothing is blocked
-# or the timeout is reached. Exits 0 when clean, 1 otherwise.
+# requests a Curation waiver for each waivable one, then re-audits until nothing is
+# blocked or the timeout is reached. Exits 0 when clean, 1 otherwise.
 #
 # Required env: JF_URL, JF_ACCESS_TOKEN, NPM_REMOTE_REPO
 # Optional env: WAIVER_MAX_ROUNDS (default 10), WAIVER_POLL_SECONDS (default 30)
@@ -11,21 +11,36 @@ MAX_ROUNDS="${WAIVER_MAX_ROUNDS:-10}"
 POLL="${WAIVER_POLL_SECONDS:-30}"
 BASE="${JF_URL%/}"
 REASON="Automated waiver request from GitHub Actions: ${GITHUB_REPOSITORY:-local} run ${GITHUB_RUN_ID:-n/a}"
+OUT=/tmp/ca_out.json
 
-blocked_list() {
-  # Raw jf ca output is logged (stdout JSON + stderr) so it is visible in the Actions log.
-  CI=true jf ca --format=json </dev/null >/tmp/ca_out.json 2>/tmp/ca_err.txt
-  echo "::group::jf ca raw output (exit code $?)" >&2
-  echo "--- stdout ---" >&2; cat /tmp/ca_out.json >&2
+# Runs jf ca and writes the blocked packages (JSON array) to $OUT.parsed.
+# Returns non-zero if the output cannot be parsed, so we never mistake a failure for "clean".
+audit() {
+  CI=true jf ca --format=json </dev/null >"$OUT.raw" 2>/tmp/ca_err.txt
+  local rc=$?
+  echo "::group::jf ca raw output (exit code $rc)" >&2
+  echo "--- stdout ---" >&2; cat "$OUT.raw" >&2
   echo "--- stderr ---" >&2; cat /tmp/ca_err.txt >&2
   echo "::endgroup::" >&2
+  # Drop any log lines before the JSON array, then parse.
+  sed -n '/^\[/,$p' "$OUT.raw" >"$OUT"
+  if [ ! -s "$OUT" ]; then
+    # No JSON at all: only OK if jf ca succeeded (nothing blocked).
+    [ "$rc" -eq 0 ] && echo '[]' >"$OUT.parsed" && return 0
+    return 1
+  fi
   jq -c '[.. | objects | select(has("blocked_package_name"))
-          | {name: .blocked_package_name, version: .blocked_package_version}] | unique' \
-    /tmp/ca_out.json 2>/dev/null || echo '[]'
+          | {name: .blocked_package_name, version: .blocked_package_version,
+             waivable: (if has("waiver_allowed") then .waiver_allowed else true end),
+             policies: ([.policies[]?.policy] | join(","))}] | unique' "$OUT" >"$OUT.parsed"
 }
 
 for round in $(seq 1 "$MAX_ROUNDS"); do
-  blocked="$(blocked_list)"
+  if ! audit; then
+    echo "::error::Could not parse jf ca output; refusing to treat it as clean."
+    exit 1
+  fi
+  blocked="$(cat "$OUT.parsed")"
   count="$(echo "$blocked" | jq 'length')"
   if [ "$count" -eq 0 ]; then
     echo "Curation audit clean (round $round). No blocked packages."
@@ -33,7 +48,14 @@ for round in $(seq 1 "$MAX_ROUNDS"); do
   fi
 
   echo "Round $round: $count blocked package(s):"
-  echo "$blocked" | jq -r '.[] | "  - \(.name)@\(.version)"'
+  echo "$blocked" | jq -r '.[] | "  - \(.name)@\(.version) waivable=\(.waivable) policies=\(.policies)"'
+
+  unwaivable="$(echo "$blocked" | jq -c '[.[] | select(.waivable == false)]')"
+  if [ "$(echo "$unwaivable" | jq 'length')" -gt 0 ]; then
+    echo "::error::These packages are blocked by policies that do not allow waivers; change the dependency version or the policy:"
+    echo "$unwaivable" | jq -r '.[] | "  - \(.name)@\(.version) (\(.policies))"'
+    exit 1
+  fi
 
   echo "$blocked" | jq -c '.[]' | while read -r pkg; do
     name="$(echo "$pkg" | jq -r .name)"
