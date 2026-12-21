@@ -4,11 +4,11 @@
 # blocked or the timeout is reached. Exits 0 when clean, 1 otherwise.
 #
 # Required env: JF_URL, JF_ACCESS_TOKEN, NPM_REMOTE_REPO
-# Optional env: WAIVER_MAX_ROUNDS (default 10), WAIVER_POLL_SECONDS (default 30)
+# Optional env: WAIVER_MAX_ROUNDS (default 3), WAIVER_POLL_SECONDS (default 10)
 set -uo pipefail
 
-MAX_ROUNDS="${WAIVER_MAX_ROUNDS:-10}"
-POLL="${WAIVER_POLL_SECONDS:-30}"
+MAX_ROUNDS="${WAIVER_MAX_ROUNDS:-3}"
+POLL="${WAIVER_POLL_SECONDS:-10}"
 BASE="${JF_URL%/}"
 REASON="Automated waiver request from GitHub Actions: ${GITHUB_REPOSITORY:-local} run ${GITHUB_RUN_ID:-n/a}"
 OUT=/tmp/ca_out.json
@@ -59,7 +59,10 @@ for round in $(seq 1 "$MAX_ROUNDS"); do
 
   # Same mechanism as `jf ca`: GET the blocked package URL with the waiver header.
   # Artifactory answers 403 with {"errors":[{"message":"<waiverId>|<status>"}]}.
-  echo "$blocked" | jq -c '.[]' | while read -r pkg; do
+  # The waiver status comes back in the response, so no long polling is needed:
+  # anything other than "approved" (pending/forbidden/error) fails the build.
+  not_approved=0
+  while read -r pkg; do
     name="$(echo "$pkg" | jq -r .name)"
     version="$(echo "$pkg" | jq -r .version)"
     url="$(echo "$pkg" | jq -r .url)"
@@ -67,12 +70,21 @@ for round in $(seq 1 "$MAX_ROUNDS"); do
       -H "Authorization: Bearer ${JF_ACCESS_TOKEN}" \
       -H "X-Artifactory-Curation-Request-Waiver: ${REASON}" \
       "$url")"
-    echo "  waiver request ${name}@${version} -> HTTP ${http}: $(cat /tmp/waiver_resp.json)"
-  done
+    msg="$(jq -r '.errors[0].message // .errors[0].detail // empty' /tmp/waiver_resp.json 2>/dev/null)"
+    status="${msg##*|}"
+    echo "  waiver ${name}@${version} -> HTTP ${http}, id/status: ${msg:-$(cat /tmp/waiver_resp.json)}"
+    [ "$status" = "approved" ] || not_approved=1
+  done < <(echo "$blocked" | jq -c '.[]')
 
-  echo "Waiting ${POLL}s for waiver approval..."
+  if [ "$not_approved" -ne 0 ]; then
+    echo "::error::Waiver not auto-approved. The blocking policy must have waiver requests set to automatic (auto_approved)."
+    exit 1
+  fi
+
+  # Waivers approved: re-audit shortly to confirm they took effect.
+  echo "Waiting ${POLL}s before re-auditing..."
   sleep "$POLL"
 done
 
-echo "::error::Packages still blocked after $MAX_ROUNDS rounds (waivers not approved in time)."
+echo "::error::Packages still blocked after $MAX_ROUNDS rounds (waivers approved but not yet effective)."
 exit 1
