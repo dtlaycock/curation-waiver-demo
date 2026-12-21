@@ -30,7 +30,7 @@ audit() {
     return 1
   fi
   jq -c '[.. | objects | select(has("blocked_package_name"))
-          | {name: .blocked_package_name, version: .blocked_package_version,
+          | {name: .blocked_package_name, version: .blocked_package_version, url: .blocked_package_url,
              waivable: (if has("waiver_allowed") then .waiver_allowed else true end),
              policies: ([.policies[]?.policy] | join(","))}] | unique' "$OUT" >"$OUT.parsed"
 }
@@ -57,14 +57,16 @@ for round in $(seq 1 "$MAX_ROUNDS"); do
     exit 1
   fi
 
+  # Same mechanism as `jf ca`: GET the blocked package URL with the waiver header.
+  # Artifactory answers 403 with {"errors":[{"message":"<waiverId>|<status>"}]}.
   echo "$blocked" | jq -c '.[]' | while read -r pkg; do
     name="$(echo "$pkg" | jq -r .name)"
     version="$(echo "$pkg" | jq -r .version)"
-    body="$(jq -n --arg n "$name" --arg v "$version" --arg r "$NPM_REMOTE_REPO" --arg reason "$REASON" \
-      '{pkg_type:"npm", pkg_name:$n, pkg_version:$v, repo_key:$r, reason:$reason}')"
-    http="$(curl -sS -o /tmp/waiver_resp.json -w '%{http_code}' -X POST \
-      -H "Authorization: Bearer ${JF_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
-      -d "$body" "${BASE}/xray/api/v1/curation/waiver_requests")"
+    url="$(echo "$pkg" | jq -r .url)"
+    http="$(curl -sS -o /tmp/waiver_resp.json -w '%{http_code}' \
+      -H "Authorization: Bearer ${JF_ACCESS_TOKEN}" \
+      -H "X-Artifactory-Curation-Request-Waiver: ${REASON}" \
+      "$url")"
     echo "  waiver request ${name}@${version} -> HTTP ${http}: $(cat /tmp/waiver_resp.json)"
   done
 

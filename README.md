@@ -15,7 +15,7 @@ automatically requests Curation waivers for blocked packages, then builds and pu
 ## How the waiver flow works
 
 1. `jf ca --format=json` lists blocked packages (`blocked_package_name`, `blocked_package_version`).
-2. For each, `POST /xray/api/v1/curation/waiver_requests` is sent (`pkg_type`, `pkg_name`, `pkg_version`, `repo_key`, `reason`).
+2. For each, a GET to the blocked package URL with header `X-Artifactory-Curation-Request-Waiver: <reason>` (what `jf ca` does; works with virtual repos).
 3. There is no documented status API, so the script re-runs `jf ca` every 30s (default) until nothing is blocked, up to 10 rounds.
    Tune with `WAIVER_POLL_SECONDS` / `WAIVER_MAX_ROUNDS`.
 4. Build and publish proceed once the audit is clean.
